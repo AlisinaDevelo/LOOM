@@ -68,6 +68,7 @@ const PREVIOUS_SCHEMA_VERSION: i64 = 5;
 const PREVIOUS_PREVIOUS_SCHEMA_VERSION: i64 = 4;
 const V3_SCHEMA_VERSION: i64 = 3;
 const LEGACY_SCHEMA_VERSION: i64 = 2;
+const FTS_PROJECTION_KEY: &str = "fts_projection";
 const LEGACY_SCHEMA_TABLES: &[&str] = &[
     "source_roots",
     "artifacts",
@@ -215,6 +216,8 @@ impl Library {
         migrate(&mut connection)?;
         ensure_semantic_schema(&connection)?;
         crate::jobs::ensure_schema(&connection)?;
+        // Last, because the marker it records covers every schema change made above.
+        ensure_current_fts(&mut connection)?;
         #[cfg(unix)]
         let database_file_id = database_path
             .as_deref()
@@ -5220,7 +5223,6 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     )?;
     transaction.commit()?;
     connection.execute_batch("PRAGMA trusted_schema = OFF;")?;
-    rebuild_fts(connection)?;
     Ok(())
 }
 
@@ -5349,6 +5351,66 @@ fn validate_schema_shape(connection: &Connection, version: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Rebuilds the FTS5 projection on open unless it is known to match the canonical passages.
+///
+/// The passage triggers update the index in the same transaction as the canonical rows, so an
+/// interrupted write cannot separate them. What can is a schema change (dropped triggers, a
+/// replaced index, VACUUM) or a different SQLite build. The marker, committed with each rebuild
+/// made here, detects those; the row comparison detects missing, extra or renumbered rows.
+fn ensure_current_fts(connection: &mut Connection) -> Result<()> {
+    if fts_is_current(connection)? {
+        return Ok(());
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have finished the rebuild while this one waited for the write lock.
+    if !fts_is_current(&transaction)? {
+        rebuild_fts(&transaction)?;
+        transaction.execute(
+            "INSERT INTO schema_meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![FTS_PROJECTION_KEY, fts_projection_marker(&transaction)?],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+fn fts_is_current(connection: &Connection) -> Result<bool> {
+    let stored: Option<String> = connection
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = ?1",
+            [FTS_PROJECTION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if stored != Some(fts_projection_marker(connection)?) {
+        return Ok(false);
+    }
+    // Neither side reads passage text. An unreadable projection counts as stale: the rebuild
+    // either replaces it or reports the underlying error.
+    Ok(connection
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM passages) = (SELECT COUNT(*) FROM passages_fts_docsize)
+                AND (SELECT TOTAL(rowid) FROM passages)
+                  = (SELECT TOTAL(id) FROM passages_fts_docsize)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(false))
+}
+
+/// Identifies what the projection was built with. SQLite increments its schema version on every
+/// schema change and VACUUM, by any program, so a change to the triggers or to the index
+/// definition (including its tokenizer) never matches a marker written before it.
+fn fts_projection_marker(connection: &Connection) -> Result<String> {
+    let schema_version: i64 =
+        connection.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+    Ok(format!(
+        "sqlite={};schema={schema_version}",
+        rusqlite::version()
+    ))
 }
 
 fn rebuild_fts(connection: &Connection) -> Result<()> {

@@ -7,7 +7,7 @@ version matrix and migration policy are maintained in [SCHEMA_COMPATIBILITY.md](
 
 |Table|Purpose|Important fields|
 |---|---|---|
-|schema_meta|Records the schema version|key, value|
+|schema_meta|Records the schema version, settings, and the FTS5 projection marker|key, value|
 |source_roots|An explicitly selected file or directory|kind, unique locator, enabled, scope_generation, timestamps|
 |artifacts|A logical source under a root|title, media_type, state, active_version_id|
 |artifact_locators|Resolves an artifact to a source location|kind, locator, active, first/last seen timestamps|
