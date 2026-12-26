@@ -9,7 +9,7 @@ derived or diagnostic and may be rebuilt.
 |Database state|Open behavior|Data guarantee|Recovery path|
 |---|---|---|---|
 |No database or empty SQLite file|Create schema version 10 transactionally|Creates canonical tables, consent generations, FTS5/vocabulary projections, extraction metadata, graph bounds/compaction, bookmark import history, triggers, and `schema_meta` marker|Index or import explicitly selected sources|
-|Schema version 10 with the expected shape|Open without changing canonical rows|Validate required tables/columns; deterministically rebuild derived FTS5 from canonical passages|Reopen, then re-index approved roots or imports|
+|Schema version 10 with the expected shape|Open without changing canonical rows|Validate required tables/columns; rebuild derived FTS5 from canonical passages when it may not match them (see below)|Reopen, then re-index approved roots or imports|
 |Schema version 9 with the expected shape|Run the reviewed v9→v10 transaction|Preserve all canonical rows; add `source_roots.scope_generation` with a nonnegative zero default|Reopen; revocation and re-selection invalidate older consent generations|
 |Schema version 8 with the expected shape|Run the reviewed v8→v10 transaction|Preserve all canonical rows; add graph indexes, envelope checks, compaction table, and consent generations|Reopen; run `compact-relationships` if the graph has redundant inferred edges|
 |Schema version 7 with the expected shape|Run the reviewed v7→v10 transaction|Preserve all canonical rows and import IDs; add connector metadata with safe defaults, import failures, graph bounds, and consent generations|Reopen and replay or re-select bookmark exports|
@@ -31,8 +31,9 @@ derived or diagnostic and may be rebuilt.
   envelope defaults, bookmark tables, consent generations, and records version 10 in one transaction.
   The migration never recomputes or
   replaces canonical hashes, extractor identity, anchors, or relationships.
-- The FTS5 table and its vocabulary projections are disposable. On open, LOOM deterministically
-  issues the FTS5 `rebuild` command from canonical passages. `fts-health` compares a fresh scratch
+- The FTS5 table and its vocabulary projections are disposable. On open, LOOM issues the FTS5
+  `rebuild` command from canonical passages unless the checks in
+  [FTS5 freshness on open](#fts5-freshness-on-open) pass. `fts-health` compares a fresh scratch
   tokenizer projection with the current vocabulary; `fts-repair` rebuilds only derived state. A
   full source re-index remains the recovery path for missing canonical records.
 - A malformed version-2 marker fails with a named reason such as `schema version 2 is missing
@@ -59,6 +60,32 @@ derived or diagnostic and may be rebuilt.
   A version-10 database missing this column is refused before any migration writes occur.
 - The compatibility tests cover create/open, populated v2 migration, derived-index rebuild,
   malformed-v2 refusal, unknown-version refusal, and canonical-row preservation on reopen.
+
+## FTS5 freshness on open
+
+Triggers update the index in the same transaction as the passages, so a crash during a write or a
+rebuild leaves both or neither. Each rebuild made on open commits a marker with it, the
+`schema_meta` key `fts_projection`, holding the SQLite library version and SQLite's own
+`PRAGMA schema_version` counter. The next open skips the rebuild only when the marker still matches
+and the index covers the same number of rows, with the same row ID total, as `passages`. Neither
+check reads passage text.
+
+|What happened to the file|On open|
+|---|---|
+|Written by a LOOM without the marker, or the marker was removed|Rebuilt once|
+|Triggers or the FTS5 table dropped, changed or recreated, even if row counts still match|Rebuilt; any schema change moves the counter|
+|`VACUUM`, including LOOM's own after a deletion|Rebuilt once; `VACUUM` also moves the counter|
+|LOOM now bundles another SQLite version|Rebuilt once|
+|Index rows missing, extra, or renumbered by a dump and restore|Rebuilt|
+|Passages written by an older LOOM or another program, with the stored triggers active|Already in the index; no rebuild needed|
+|Passage text changed with triggers disabled on that connection only (no schema change)|**Not detected**|
+|Index entries rewritten directly under an existing row ID|**Not detected**|
+|Damaged index pages, or a file copied while it was being written, with row IDs intact|**Not detected**|
+
+Earlier builds rebuilt on every open and so also healed the last three rows. They now need
+`fts-repair`; `fts-health` reports them. Neither changes canonical rows.
+
+A read-only database file is still refused on open.
 
 ## Support policy
 

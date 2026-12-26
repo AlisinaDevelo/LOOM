@@ -137,7 +137,9 @@ the WAL trade-offs in its [WAL reference](https://www.sqlite.org/wal.html).
 The current schema is version 10. Opening validates a known marker's required tables and columns,
 refuses a missing, malformed, or unknown version marker instead of rewriting it, and supports
 reviewed versions 2–9 transactional migrations. The disposable FTS5 projection is rebuilt from
-canonical passages on open; canonical rows are never reconstructed from FTS5. Pre-alpha version 1
+canonical passages on open when it
+[may not match them](SCHEMA_COMPATIBILITY.md#fts5-freshness-on-open); canonical rows are never
+reconstructed from FTS5. Pre-alpha version 1
 databases are explicitly rejected because their content-version uniqueness contract did not include
 extractor identity. A content observation is keyed by source artifact, byte hash, extractor, and
 extractor version so changed extraction logic cannot silently reuse old passages. Each indexing
